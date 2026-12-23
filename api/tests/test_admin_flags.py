@@ -127,9 +127,10 @@ def test_signup_pause_keeps_existing_login_available(rahul):
     client = APIClient()
     code = '123456'
     for phone, expected in ((rahul.phone, 200), ('+919876543210', 503)):
-        OTPChallenge.objects.create(phone=phone, code_hash=hash_otp(phone, code),
-                                    expires_at=timezone.now() + timedelta(minutes=5))
-        assert client.post('/api/v1/auth/otp/verify', {'phone': phone, 'code': code}, format='json').status_code == expected
+        sent = OTPChallenge.objects.create(phone=phone, code_hash=hash_otp(phone, code),
+                                           expires_at=timezone.now() + timedelta(minutes=5))
+        assert client.post('/api/v1/auth/otp/verify', {'phone': phone, 'code': code, 'request_id': str(sent.request_id)},
+                           format='json').status_code == expected
     assert not User.objects.filter(phone='+919876543210').exists()
 
 

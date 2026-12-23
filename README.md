@@ -108,7 +108,7 @@ The PRD does not decide licence evidence, driving-duty and insurance terms, whet
 ## Not ready for real users yet
 
 - **OTP delivery needs real accounts.** WhatsApp (Meta Cloud API) is the first sender and Message Central VerifyNow SMS the fallback; both are tested against mocked APIs only. TextBee remains for development. Set the variables in `api/.env.example`, then test on real handsets.
-- **OTP abuse limits.** Repeated code requests get longer waits, then 15 minute and daily caps per number and per network. Five limit hits block a number for 24 hours (doubling on repeat) or a network for 1 hour. Review and unblock under OTP abuse flags in Django admin; the dashboard overview shows counts.
+- **OTP abuse limits.** Repeated code requests get longer waits, then 15 minute and daily caps. Five limit hits block that number *from that network* for 24 hours (doubling on repeat), or the whole network for 1 hour. The number's owner can still sign in from elsewhere. Review and unblock under OTP abuse flags in Django admin; the dashboard overview shows counts.
 - **Corridor figures are placeholders.** Distances, tolls and fuel cost per km in `seed_reference_data` must be replaced with approved values.
 - **Profile photos** are a URL field only. Object storage is not set up.
 - **ID verification provider** is not built.

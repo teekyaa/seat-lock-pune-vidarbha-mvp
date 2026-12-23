@@ -24,7 +24,10 @@ class BlockedNowFilter(admin.SimpleListFilter):
 
 @admin.register(OTPAbuseFlag)
 class OTPAbuseFlagAdmin(admin.ModelAdmin):
-    """Numbers and IPs that kept hitting sign-in code limits. Blocks lift on their own at blocked_until."""
+    """Requesters who kept hitting sign-in code limits. Blocks lift on their own at blocked_until.
+
+    Blocking a "Phone number" row stops its owner signing in anywhere, so it is only ever done by hand.
+    """
 
     list_display = ["kind", "value", "reason", "hits", "total_hits", "times_blocked", "blocked_until", "last_seen",
                     "reviewed_at"]

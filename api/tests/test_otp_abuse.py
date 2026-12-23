@@ -12,6 +12,7 @@ from apps.notifications.channels import SMSDeliveryError
 
 pytestmark = pytest.mark.django_db
 PHONE = "+919876543210"
+PAIR = "+919876543210 from 192.0.2.10"
 REQUEST = "/api/v1/auth/otp/request"
 VERIFY = "/api/v1/auth/otp/verify"
 
@@ -25,8 +26,12 @@ def ask(client, phone="9876543210", ip="192.0.2.10", **extra):
     return client.post(REQUEST, {"phone": phone, **extra}, format="json", REMOTE_ADDR=ip)
 
 
+def wait_key(phone=PHONE, ip="192.0.2.10"):
+    return f"otp:cooldown:{abuse.subject_key(abuse.pair(phone, ip))}"
+
+
 def skip_wait(phone=PHONE):
-    cache.delete(f"otp:cooldown:{phone}")
+    cache.delete(wait_key(phone))
 
 
 def flag(kind, value):
@@ -49,7 +54,7 @@ def test_asking_again_during_the_wait_is_refused_and_flagged(policy):
     assert ask(c).status_code == 200
     r = ask(c)
     assert r.status_code == 429 and r.data["code"] == "otp_cooldown" and 1 <= r.data["retry_after"] <= 60
-    f = flag("phone", PHONE)
+    f = flag("pair", PAIR)
     assert f.reason == "cooldown_ignored" and f.hits == 1 and f.blocked_until is None
     assert OTPChallenge.objects.filter(phone=PHONE).count() == 1
 
@@ -62,7 +67,7 @@ def test_repeated_hits_block_the_number_with_an_exact_time(policy, settings):
         assert ask(c).data["code"] == "otp_cooldown"
     r = ask(c)  # third hit (now also over the 15 minute limit) reaches the threshold and says so
     assert r.status_code == 429 and r.data["code"] == "otp_blocked"
-    blocked = flag("phone", PHONE)
+    blocked = flag("pair", PAIR)
     assert blocked.blocked_until is not None and blocked.times_blocked == 1
 
     cache.clear()  # the block lives in the database, not the cache
@@ -81,7 +86,7 @@ def test_burst_limit_hit_is_flagged(policy):
         skip_wait()
     r = ask(c)
     assert r.status_code == 429 and r.data["code"] == "rate_limited"
-    assert flag("phone", PHONE).reason == "phone_burst"
+    assert flag("pair", PAIR).reason == "phone_burst"
 
 
 def test_daily_cap_per_number(policy, settings):
@@ -93,7 +98,7 @@ def test_daily_cap_per_number(policy, settings):
         skip_wait()
     r = ask(c)
     assert r.status_code == 429 and "tomorrow" in r.data["detail"]
-    assert flag("phone", PHONE).reason == "phone_daily"
+    assert flag("pair", PAIR).reason == "phone_daily"
 
 
 def test_many_numbers_from_one_ip_is_flagged(policy, settings):
@@ -113,15 +118,23 @@ def test_ip_blocks_are_short(policy, settings, clock):
     settings.OTP_BLOCK_AFTER_HITS = 1
     f = abuse.record_hit("ip", "192.0.2.10", "ip_burst", clock())
     assert f.blocked_until == clock() + timedelta(hours=settings.OTP_BLOCK_HOURS_IP)
-    p = abuse.record_hit("phone", PHONE, "phone_burst", clock())
-    assert p.blocked_until == clock() + timedelta(hours=settings.OTP_BLOCK_HOURS_PHONE)
+    p = abuse.record_hit("pair", PAIR, "phone_burst", clock())
+    assert p.blocked_until == clock() + timedelta(hours=settings.OTP_BLOCK_HOURS_PAIR)
+
+
+def test_network_blocks_never_grow(policy, settings, clock):
+    settings.OTP_BLOCK_AFTER_HITS = 1
+    for _ in range(3):  # a carrier address is shared, so repeats must not lock hundreds of people out for days
+        f = abuse.record_hit("ip", "192.0.2.10", "ip_burst", clock())
+        assert f.blocked_until - clock() == timedelta(hours=1)
+        clock.set(f.blocked_until + timedelta(minutes=1))
 
 
 def test_repeat_blocks_double_and_cap_at_a_week(policy, settings, clock):
     settings.OTP_BLOCK_AFTER_HITS = 1
     lengths = []
     for _ in range(5):
-        f = abuse.record_hit("phone", PHONE, "phone_burst", clock())
+        f = abuse.record_hit("pair", PAIR, "phone_burst", clock())
         lengths.append(f.blocked_until - clock())
         clock.set(f.blocked_until + timedelta(minutes=1))
     assert [int(x.total_seconds() // 3600) for x in lengths] == [24, 48, 96, 168, 168]
@@ -129,19 +142,19 @@ def test_repeat_blocks_double_and_cap_at_a_week(policy, settings, clock):
 
 def test_hits_reset_after_a_quiet_window(policy, settings, clock):
     settings.OTP_BLOCK_AFTER_HITS = 3
-    abuse.record_hit("phone", PHONE, "cooldown_ignored", clock())
-    abuse.record_hit("phone", PHONE, "cooldown_ignored", clock())
+    abuse.record_hit("pair", PAIR, "cooldown_ignored", clock())
+    abuse.record_hit("pair", PAIR, "cooldown_ignored", clock())
     clock.advance(hours=settings.OTP_FLAG_WINDOW_HOURS + 1)
-    f = abuse.record_hit("phone", PHONE, "cooldown_ignored", clock())
+    f = abuse.record_hit("pair", PAIR, "cooldown_ignored", clock())
     assert f.hits == 1 and f.total_hits == 3 and f.blocked_until is None
 
 
 def test_block_expires_on_its_own(policy, settings, clock):
     settings.OTP_BLOCK_AFTER_HITS = 1
-    f = abuse.record_hit("phone", PHONE, "phone_burst", clock())
-    assert abuse.active_block("phone", PHONE, clock()) == f.blocked_until
+    f = abuse.record_hit("pair", PAIR, "phone_burst", clock())
+    assert abuse.active_block("pair", PAIR, clock()) == f.blocked_until
     clock.set(f.blocked_until + timedelta(seconds=1))
-    assert abuse.active_block("phone", PHONE, clock()) is None
+    assert abuse.active_block("pair", PAIR, clock()) is None
     assert ask(APIClient()).status_code == 200
 
 
@@ -151,17 +164,19 @@ def test_global_hourly_cap_protects_the_bill(policy, settings):
     assert ask(c, phone="9876543210").status_code == 200
     r = ask(c, phone="9876543211")
     assert r.status_code == 503 and r.data["code"] == "otp_busy"
-    assert cache.get("otp:cooldown:+919876543211") is None  # the person can retry once the cap clears
+    assert cache.get(wait_key("+919876543211")) is None  # the person can retry once the cap clears
 
 
 def test_five_wrong_codes_flag_the_number(policy, settings):
     settings.OTP_DEBUG_ECHO = True
     c = APIClient()
-    code = ask(c).data["debug_code"]
+    sent = ask(c).data
+    code = sent["debug_code"]
     wrong = "000000" if code != "000000" else "111111"
     for _ in range(5):
-        c.post(VERIFY, {"phone": "9876543210", "code": wrong}, format="json")
-    assert flag("phone", PHONE).reason == "wrong_codes"
+        c.post(VERIFY, {"phone": "9876543210", "code": wrong, "request_id": sent["request_id"]}, format="json",
+               REMOTE_ADDR="192.0.2.10")
+    assert flag("pair", PAIR).reason == "wrong_codes"
 
 
 def test_verify_burst_flags_the_ip(policy, settings):
@@ -213,11 +228,12 @@ def test_provider_checked_codes_sign_in(policy, monkeypatch, settings):
     monkeypatch.setattr("apps.accounts.otp.provider_check", check)
     c = APIClient()
     r = ask(c)
+    who = {"phone": "9876543210", "request_id": r.data["request_id"]}
     assert "debug_code" not in r.data  # we never know the provider's code
     challenge = OTPChallenge.objects.get(phone=PHONE)
     assert challenge.code_hash == "" and challenge.provider_ref == "2949" and challenge.backend == "x.VerifyNow"
-    assert c.post(VERIFY, {"phone": "9876543210", "code": "111111"}, format="json").data["code"] == "otp_wrong"
-    r = c.post(VERIFY, {"phone": "9876543210", "code": "424242"}, format="json")
+    assert c.post(VERIFY, {**who, "code": "111111"}, format="json").data["code"] == "otp_wrong"
+    r = c.post(VERIFY, {**who, "code": "424242"}, format="json")
     assert r.status_code == 200 and "token" in r.data
     assert checks == [("x.VerifyNow", "2949", "111111"), ("x.VerifyNow", "2949", "424242")]
 
@@ -230,8 +246,8 @@ def test_provider_outage_during_check_does_not_use_up_a_try(policy, monkeypatch)
 
     monkeypatch.setattr("apps.accounts.otp.provider_check", down)
     c = APIClient()
-    ask(c)
-    r = c.post(VERIFY, {"phone": "9876543210", "code": "123456"}, format="json")
+    sent = ask(c).data
+    r = c.post(VERIFY, {"phone": "9876543210", "code": "123456", "request_id": sent["request_id"]}, format="json")
     assert r.status_code == 503 and r.data["code"] == "otp_check_unavailable"
     assert OTPChallenge.objects.get(phone=PHONE).attempts == 0
 
@@ -240,8 +256,8 @@ def test_non_numeric_codes_count_as_wrong_without_calling_the_provider(policy, m
     senders(monkeypatch, ("x.VerifyNow", fake("sms", ref="2949", verifies=True)))
     monkeypatch.setattr("apps.accounts.otp.provider_check", lambda *a: pytest.fail("provider called"))
     c = APIClient()
-    ask(c)
-    r = c.post(VERIFY, {"phone": "9876543210", "code": "12ab56"}, format="json")
+    sent = ask(c).data
+    r = c.post(VERIFY, {"phone": "9876543210", "code": "12ab56", "request_id": sent["request_id"]}, format="json")
     assert r.data["code"] == "otp_wrong" and OTPChallenge.objects.get(phone=PHONE).attempts == 1
 
 
@@ -249,18 +265,18 @@ def test_admin_unblock_lets_the_number_ask_again(policy, settings, clock):
     from django.contrib.admin.sites import site
 
     settings.OTP_BLOCK_AFTER_HITS = 1
-    abuse.record_hit("phone", PHONE, "phone_burst", clock())
+    abuse.record_hit("pair", PAIR, "phone_burst", clock())
     assert ask(APIClient()).data["code"] == "otp_blocked"
     model_admin = site._registry[OTPAbuseFlag]
-    model_admin.unblock(None, OTPAbuseFlag.objects.filter(value=PHONE))
-    reviewed = flag("phone", PHONE)
+    model_admin.unblock(None, OTPAbuseFlag.objects.filter(value=PAIR))
+    reviewed = flag("pair", PAIR)
     assert reviewed.blocked_until is None and reviewed.reviewed_at == clock()
     assert ask(APIClient()).status_code == 200
 
 
 def test_admin_overview_counts_blocks_and_flags(policy, settings, clock):
     settings.OTP_BLOCK_AFTER_HITS = 1
-    abuse.record_hit("phone", PHONE, "phone_burst", clock())
+    abuse.record_hit("pair", PAIR, "phone_burst", clock())
     settings.OTP_BLOCK_AFTER_HITS = 5
     abuse.record_hit("ip", "192.0.2.10", "ip_burst", clock())
     assert OTPAbuseFlag.objects.filter(blocked_until__gt=clock()).count() == 1
