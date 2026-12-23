@@ -20,7 +20,7 @@
   --color-warn-wash: #fff1db;
   --color-danger: #b42318;
   --color-danger-wash: #fdecea;
-  --font-sans: var(--font-overpass), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-overpass-ext), var(--font-overpass), ui-sans-serif, system-ui, sans-serif;
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1); /* iOS sheet curve */
 }
 
