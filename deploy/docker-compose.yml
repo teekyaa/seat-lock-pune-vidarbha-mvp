@@ -144,7 +144,9 @@ services:
 networks:
   internal:
     ipam:
-      config: [{subnet: 172.28.0.0/24}]
+      # Automatic addresses come from the upper half, so no container can take the fixed ones that
+      # Caddy (.2) and web (.10) need for client IP trust.
+      config: [{subnet: 172.28.0.0/24, ip_range: 172.28.0.128/25, gateway: 172.28.0.1}]
 
 volumes:
   pgdata:
