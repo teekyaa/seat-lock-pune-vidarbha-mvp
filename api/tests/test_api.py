@@ -6,11 +6,13 @@ import pytest
 from django.core.cache import cache
 from rest_framework.test import APIClient
 
+from apps.accounts.abuse import pair, subject_key
 from apps.accounts.auth import issue_token
 from apps.accounts.models import AuthToken, OTPChallenge, User
 from apps.notifications.channels import SMSDeliveryError
 
 pytestmark = pytest.mark.django_db
+WAIT = f"otp:cooldown:{subject_key(pair('+919876543210', '127.0.0.1'))}"
 
 
 @pytest.fixture(autouse=True)
@@ -34,33 +36,35 @@ def test_otp_sign_in_creates_user(otp, policy):
     c = APIClient()
     r = c.post("/api/v1/auth/otp/request", {"phone": "98765 43210"}, format="json")
     assert r.status_code == 200 and r.data["phone"] == "+919876543210"
-    code = r.data["debug_code"]
+    code, request_id = r.data["debug_code"], r.data["request_id"]
     assert not OTPChallenge.objects.filter(code_hash=code).exists()  # only the hash is stored
-    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code}, format="json")
+    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code, "request_id": request_id}, format="json")
     assert r.status_code == 200 and r.data["is_new"] is True
     me = APIClient()
     me.credentials(HTTP_AUTHORIZATION=f"Bearer {r.data['token']}")
     assert me.get("/api/v1/me").data["phone"] == "+919876543210"
     # The code works only once
-    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code}, format="json")
+    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code, "request_id": request_id}, format="json")
     assert r.status_code == 400
 
     # A second OTP signs in the same user rather than creating another account.
-    cache.delete("otp:cooldown:+919876543210")
+    cache.delete(WAIT)
     second = c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json")
-    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": second.data["debug_code"]}, format="json")
+    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": second.data["debug_code"],
+                                           "request_id": second.data["request_id"]}, format="json")
     assert r.status_code == 200 and r.data["is_new"] is False
     assert User.objects.filter(phone="+919876543210").count() == 1
 
 
 def test_otp_wrong_code_locks_after_five(otp, policy):
     c = APIClient()
-    code = c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json").data["debug_code"]
+    sent = c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json").data
+    code, request_id = sent["debug_code"], sent["request_id"]
     wrong = "000000" if code != "000000" else "111111"
     for _ in range(5):
-        r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": wrong}, format="json")
+        r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": wrong, "request_id": request_id}, format="json")
         assert r.status_code == 400
-    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code}, format="json")
+    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code, "request_id": request_id}, format="json")
     assert r.data["code"] == "otp_locked"
 
 
@@ -68,7 +72,7 @@ def test_otp_send_rate_limited(otp, policy):
     c = APIClient()
     for _ in range(3):
         assert c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json").status_code == 200
-        cache.delete("otp:cooldown:+919876543210")
+        cache.delete(WAIT)
     assert c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json").status_code == 429
 
 
@@ -95,16 +99,17 @@ def test_otp_ip_limit_ignores_untrusted_forwarding_header(otp, policy, settings)
 
 def test_otp_expires(otp, policy, clock):
     c = APIClient()
-    code = c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json").data["debug_code"]
+    sent = c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json").data
+    code, request_id = sent["debug_code"], sent["request_id"]
     clock.advance(minutes=6)
-    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code}, format="json")
+    r = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": code, "request_id": request_id}, format="json")
     assert r.data["code"] == "otp_expired"
 
 
 def test_otp_send_failure_preserves_previous_code(otp, policy, monkeypatch):
     c = APIClient()
     first = c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json")
-    cache.delete("otp:cooldown:+919876543210")
+    cache.delete(WAIT)
 
     def unavailable(phone, code):
         raise SMSDeliveryError("provider details must stay private")
@@ -116,15 +121,17 @@ def test_otp_send_failure_preserves_previous_code(otp, policy, monkeypatch):
     assert failed.status_code == 503 and failed.data["code"] == "sms_unavailable"
     assert "provider details" not in str(failed.data)
     assert OTPChallenge.objects.filter(phone="+919876543210").count() == 1
-    assert cache.get("otp:cooldown:+919876543210") is None
-    verified = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": first.data["debug_code"]}, format="json")
+    assert cache.get(WAIT) is None
+    verified = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": first.data["debug_code"],
+                                                  "request_id": first.data["request_id"]}, format="json")
     assert verified.status_code == 200
 
 
 def test_otp_session_persists_and_logout_revokes_token(otp, policy):
     c = APIClient()
     sent = c.post("/api/v1/auth/otp/request", {"phone": "9876543210"}, format="json")
-    verified = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": sent.data["debug_code"]}, format="json")
+    verified = c.post("/api/v1/auth/otp/verify", {"phone": "9876543210", "code": sent.data["debug_code"],
+                                                  "request_id": sent.data["request_id"]}, format="json")
     raw_token = verified.data["token"]
     session = APIClient()
     session.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_token}")

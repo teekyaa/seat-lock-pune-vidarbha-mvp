@@ -91,10 +91,11 @@ def test_event_rolls_back_with_its_transaction(ride, rahul):
 
 def test_otp_block_event_hides_the_phone_number(settings, clock):
     settings.OTP_BLOCK_AFTER_HITS = 1
-    flag = abuse.record_hit("phone", "+919876543210", "phone_burst", clock())
+    flag = abuse.record_hit("pair", abuse.pair("+919876543210", "192.0.2.10"), "phone_burst", clock())
     event = OutboxEvent.objects.get(topic=TOPIC_AUTH)
     assert event.type == "auth.otp_blocked" and event.payload["data"]["flag_id"] == flag.pk
     assert "9876543210" not in json.dumps(event.payload)
+    assert "192.0.2.10" not in json.dumps(event.payload)
 
 
 class FakeProducer:

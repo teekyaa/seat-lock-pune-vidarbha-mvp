@@ -22,10 +22,16 @@ Do not use this document as proof of compliance or as a substitute for a tested 
 
 ## Sign-in abuse flags
 
-Django admin, **Accounts > OTP abuse flags**, lists phone numbers and IP addresses that kept hitting sign-in code limits; the dashboard overview shows how many are blocked now and flagged today. A number is blocked from requesting codes for 24 hours after five limit hits, doubling for each repeat up to 7 days. An IP is blocked for 1 hour, since mobile carriers share one address across many people. Blocks lift on their own at the time shown.
+Django admin, **Accounts > OTP abuse flags**, lists who kept hitting sign-in code limits; the dashboard overview shows how many are blocked now and flagged today.
+
+- **Number from one network:** blocked for 24 hours after five limit hits, doubling for each repeat up to 7 days. The number's owner can still sign in from any other network.
+- **IP address:** blocked for 1 hour, since mobile carriers share one address across many people.
+- **Phone number (all networks):** many networks asked for the same number, which usually means its owner is being harassed. Codes are limited to 6 an hour. It is never blocked automatically.
+
+Blocks lift on their own at the time shown.
 
 - A genuine user locked out: check the reason and history, then use **Unblock now and mark reviewed**.
-- Clear abuse (many numbers from one IP, repeated wrong codes): use **Block code requests for 7 days** and add a note. To stop an existing account signing in, suspend the user instead.
+- Clear abuse (many numbers from one IP, repeated wrong codes): use **Block code requests for 7 days** and add a note. Do not block a "Phone number (all networks)" row unless the owner is the problem, because it stops them signing in anywhere. To stop an existing account signing in, suspend the user instead.
 - Many IP flags at once or the global hourly cap being hit (`otp_busy` in logs) can mean an SMS pumping attack: lower `OTP_GLOBAL_SENDS_PER_HOUR`, enable Cloudflare rate limiting on `/api/proxy/auth/otp/request`, and check the provider bill.
 
 ## Managing route legs before the dashboard covers them

@@ -16,6 +16,8 @@ function LoginForm() {
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [sentTo, setSentTo] = useState<string | null>(null);
+  // Ties the code to this browser, so nobody else can cancel it or use up its tries.
+  const [requestId, setRequestId] = useState("");
   const [devCode, setDevCode] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -47,6 +49,7 @@ function LoginForm() {
         return setError(r.detail ?? "We couldn't send a code. Please try again.");
       }
       setSentTo(r.phone);
+      setRequestId(r.request_id ?? "");
       setChannel(r.channel === "whatsapp" ? "whatsapp" : "sms");
       setSmsAvailable(Boolean(r.sms_available));
       setDevCode(r.debug_code ?? null);
@@ -68,7 +71,7 @@ function LoginForm() {
     const res = await fetch("/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phone: sentTo, code: value }),
+      body: JSON.stringify({ phone: sentTo, code: value, request_id: requestId }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

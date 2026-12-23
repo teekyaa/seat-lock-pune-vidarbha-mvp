@@ -3,11 +3,15 @@ import { test, expect } from "@playwright/test";
 test("login handles SMS request and verification errors without sending SMS", async ({ page }) => {
   await page.route("**/api/proxy/auth/otp/request", (route) => route.fulfill({
     status: 200, contentType: "application/json",
-    body: JSON.stringify({ phone: "+919000000001", resend_after: 60 }),
+    body: JSON.stringify({ phone: "+919000000001", resend_after: 60, request_id: "test-request" }),
   }));
-  await page.route("**/session", (route) => route.fulfill({
-    status: 400, contentType: "application/json", body: JSON.stringify({ detail: "That code does not match." }),
-  }));
+  let verified: unknown;
+  await page.route("**/session", (route) => {
+    verified = route.request().postDataJSON();
+    return route.fulfill({
+      status: 400, contentType: "application/json", body: JSON.stringify({ detail: "That code does not match." }),
+    });
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/login?next=/me");
   await page.getByLabel("Your mobile number").fill("9000000001");
@@ -15,6 +19,7 @@ test("login handles SMS request and verification errors without sending SMS", as
   await expect(page.getByLabel(/Enter the code sent/)).toBeVisible();
   await page.getByLabel(/Enter the code sent/).fill("123456");
   await expect(page.getByText("That code does not match.")).toBeVisible();
+  expect(verified).toEqual({ phone: "+919000000001", code: "123456", request_id: "test-request" });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
 });
 
@@ -37,6 +42,8 @@ test("session rejects malformed and oversized requests", async ({ request, baseU
   expect(wrongShape.status()).toBe(400);
   const missingCode = await request.post("/session", { headers, data: { phone: "9000000001" } });
   expect(missingCode.status()).toBe(400);
+  const missingRequest = await request.post("/session", { headers, data: { phone: "9000000001", code: "123456" } });
+  expect(missingRequest.status()).toBe(400);
   const oversized = await request.post("/session", { headers, data: "x".repeat(5000) });
   expect(oversized.status()).toBe(413);
 });

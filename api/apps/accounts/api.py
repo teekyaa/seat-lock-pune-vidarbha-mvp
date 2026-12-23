@@ -1,8 +1,10 @@
 import hmac
 import logging
+import math
 import re
 import secrets
-from datetime import timedelta
+import uuid
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.conf import settings
 from django.core.cache import cache
@@ -113,9 +115,9 @@ def _too_many(detail, code, retry_after=None, **extra):
 
 
 def _blocked_response(kind, until):
-    who = "this number" if kind == OTPAbuseFlag.Kind.PHONE else "your network"
+    who = "your network" if kind == OTPAbuseFlag.Kind.IP else "this number"
     return _too_many(
-        f"Too many code requests from {who}. You can try again after {ist(until)}.",
+        f"Too many code requests {'from' if kind == OTPAbuseFlag.Kind.IP else 'for'} {who}. You can try again after {ist(until)}.",
         "otp_blocked", retry_after=(until - timezone.now()).total_seconds(), blocked_until=until.isoformat(),
     )
 
@@ -136,20 +138,24 @@ class OTPRequestView(APIView):
         prefer = "sms" if request.data.get("channel") == "sms" else None
         ip = client_ip(request)
         now = timezone.now()
-        phone_key, ip_key = abuse.subject_key(phone), abuse.subject_key(ip)
+        # Limits on the number count per network ("pair"): anyone can type someone else's number, so a
+        # limit on the number alone would let them lock its owner out.
+        pair = abuse.pair(phone, ip)
+        phone_key, ip_key, pair_key = (abuse.subject_key(v) for v in (phone, ip, pair))
         Kind = OTPAbuseFlag.Kind
 
-        for kind, value in ((Kind.PHONE, phone), (Kind.IP, ip)):
+        # A PHONE block is only ever set by staff.
+        for kind, value in ((Kind.PAIR, pair), (Kind.IP, ip), (Kind.PHONE, phone)):
             until = abuse.active_block(kind, value, now)
             if until:
                 return _blocked_response(kind, until)
 
         window, day = settings.OTP_SEND_WINDOW_SECONDS, 24 * 3600
         wait = "Too many codes requested. Please wait 15 minutes and try again."
-        if not _rate_limit(f"otp:phone:{phone_key}", settings.OTP_SENDS_PER_PHONE, window):
-            return _limit_hit(Kind.PHONE, phone, "phone_burst", wait)
-        if not _rate_limit(f"otp:phone:day:{phone_key}", settings.OTP_SENDS_PER_PHONE_DAY, day):
-            return _limit_hit(Kind.PHONE, phone, "phone_daily",
+        if not _rate_limit(f"otp:pair:{pair_key}", settings.OTP_SENDS_PER_PHONE, window):
+            return _limit_hit(Kind.PAIR, pair, "phone_burst", wait)
+        if not _rate_limit(f"otp:pair:day:{pair_key}", settings.OTP_SENDS_PER_PHONE_DAY, day):
+            return _limit_hit(Kind.PAIR, pair, "phone_daily",
                               "Too many codes requested today. Please try again tomorrow.")
         if not _rate_limit(f"otp:ip:{ip_key}", settings.OTP_SENDS_PER_IP, window):
             return _limit_hit(Kind.IP, ip, "ip_burst", wait)
@@ -162,17 +168,27 @@ class OTPRequestView(APIView):
                 return _limit_hit(Kind.IP, ip, "ip_many_numbers",
                                   "Too many different numbers from your network today. Please try again tomorrow.")
 
-        # Escalating wait between codes for the same number: 60 s, then 2 min, then 5 min.
-        sent_key = f"otp:sent:hour:{phone_key}"
+        # Escalating wait between codes for the same number and network: 60 s, then 2 min, then 5 min.
+        sent_key = f"otp:sent:hour:{pair_key}"
         steps = settings.OTP_RESEND_COOLDOWN_STEPS
         cooldown = steps[min(cache.get(sent_key, 0), len(steps) - 1)]
-        cooldown_key = f"otp:cooldown:{phone}"
+        cooldown_key = f"otp:cooldown:{pair_key}"
         if not cache.add(cooldown_key, now.timestamp() + cooldown, cooldown):
             ends = cache.get(cooldown_key) or now.timestamp()
             retry = max(1, int(ends - now.timestamp()))
-            abuse.record_hit(Kind.PHONE, phone, "cooldown_ignored", now)
+            abuse.record_hit(Kind.PAIR, pair, "cooldown_ignored", now)
             return _too_many(f"Please wait {retry} seconds before requesting another code.", "otp_cooldown",
                              retry_after=retry)
+
+        # Many networks asking for one number: stop flooding its owner with messages. This only delays,
+        # until a fixed time within the hour, and never blocks the number.
+        hour = int(now.timestamp()) // 3600
+        if not _rate_limit(f"otp:phone:hour:{phone_key}:{hour}", settings.OTP_SENDS_PER_PHONE_HOUR, 3600):
+            cache.delete(cooldown_key)
+            abuse.record_hit(Kind.PHONE, phone, "phone_hourly", now)
+            until = datetime.fromtimestamp((hour + 1) * 3600, tz=dt_timezone.utc)
+            return _too_many(f"This number has had several codes already. You can ask for another after {ist(until)}.",
+                             "phone_busy", retry_after=math.ceil((until - now).total_seconds()))
 
         # Spend cap across everyone, so a bot army cannot run up the SMS bill.
         if not _rate_limit("otp:global:hour", settings.OTP_GLOBAL_SENDS_PER_HOUR, 3600):
@@ -187,18 +203,15 @@ class OTPRequestView(APIView):
         except SMSDeliveryError:
             cache.delete(cooldown_key)
             raise ServiceUnavailable("We couldn't send a code right now. Please try again.", "sms_unavailable") from None
-        with transaction.atomic():
-            challenge = OTPChallenge.objects.create(
-                phone=phone, code_hash="" if delivery.verifies_code else hash_otp(phone, code),
-                channel=delivery.channel, backend=delivery.backend, provider_ref=delivery.reference,
-                expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS),
-            )
-            OTPChallenge.objects.filter(phone=phone, consumed_at__isnull=True).exclude(pk=challenge.pk).update(
-                consumed_at=now
-            )
+        # Earlier codes are left alone: they may belong to someone else, and expire in minutes anyway.
+        challenge = OTPChallenge.objects.create(
+            phone=phone, code_hash="" if delivery.verifies_code else hash_otp(phone, code),
+            channel=delivery.channel, backend=delivery.backend, provider_ref=delivery.reference,
+            expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS),
+        )
         cache.add(sent_key, 0, 3600)
         cache.incr(sent_key)
-        body = {"phone": phone, "expires_in": settings.OTP_TTL_SECONDS, "resend_after": cooldown,
+        body = {"phone": phone, "request_id": str(challenge.request_id), "expires_in": settings.OTP_TTL_SECONDS, "resend_after": cooldown,
                 "channel": delivery.channel, "sms_available": otp.sms_available()}
         if settings.OTP_DEBUG_ECHO and not delivery.verifies_code:
             body["debug_code"] = code
@@ -216,14 +229,17 @@ class OTPVerifyView(APIView):
                               "Too many verification attempts. Please try again later.")
         phone = normalise_phone(request.data.get("phone"))
         code = str(request.data.get("code", "")).strip()
+        try:
+            request_id = uuid.UUID(str(request.data.get("request_id")))
+        except ValueError:
+            request_id = None  # matches nothing, so it reads as an expired code
         error = None
         locked_now = False
         # Errors are raised after the transaction commits, so a wrong attempt is always counted.
         with transaction.atomic():
             challenge = (
                 OTPChallenge.objects.select_for_update()
-                .filter(phone=phone, consumed_at__isnull=True)
-                .order_by("-created_at", "-pk").first()
+                .filter(phone=phone, request_id=request_id, consumed_at__isnull=True).first()
             )
             if not challenge or challenge.expires_at <= timezone.now():
                 error = DomainError("That code has expired. Ask for a new one.", "otp_expired")
@@ -263,7 +279,7 @@ class OTPVerifyView(APIView):
                         user.set_unusable_password()
                         user.save()
         if locked_now:
-            abuse.record_hit(OTPAbuseFlag.Kind.PHONE, phone, "wrong_codes", timezone.now())
+            abuse.record_hit(OTPAbuseFlag.Kind.PAIR, abuse.pair(phone, ip), "wrong_codes", timezone.now())
         if error:
             raise error
         if not user.is_active:

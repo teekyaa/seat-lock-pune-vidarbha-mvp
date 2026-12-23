@@ -175,10 +175,12 @@ OTP_TTL_SECONDS = 300
 OTP_MAX_ATTEMPTS = 5
 OTP_VERIFY_ATTEMPTS_PER_IP = 30
 OTP_VERIFY_WINDOW_SECONDS = 900
-OTP_SENDS_PER_PHONE = 3  # per OTP_SEND_WINDOW_SECONDS
+# Limits on a number apply per network asking for it, so nobody can lock someone else out.
+OTP_SENDS_PER_PHONE = 3  # one number from one network, per OTP_SEND_WINDOW_SECONDS
 OTP_SENDS_PER_IP = 10
 OTP_SEND_WINDOW_SECONDS = 900
-OTP_SENDS_PER_PHONE_DAY = 10
+OTP_SENDS_PER_PHONE_DAY = 10  # one number from one network
+OTP_SENDS_PER_PHONE_HOUR = 6  # one number from every network together; delays, never blocks
 OTP_SENDS_PER_IP_DAY = 60  # mobile carriers put many people behind one IP, so keep this generous
 OTP_NUMBERS_PER_IP_DAY = 15  # distinct phone numbers from one IP in a day
 OTP_RESEND_COOLDOWN_STEPS = (60, 120, 300)  # wait after the 1st, 2nd and later codes within an hour
@@ -187,8 +189,8 @@ OTP_GLOBAL_SENDS_PER_HOUR = int(env("OTP_GLOBAL_SENDS_PER_HOUR", "300"))  # spen
 # Abuse flags: limit hits inside the window add up; reaching the threshold blocks code requests.
 OTP_FLAG_WINDOW_HOURS = 24
 OTP_BLOCK_AFTER_HITS = 5
-OTP_BLOCK_HOURS_PHONE = 24  # doubles for each repeat block, capped at 7 days
-OTP_BLOCK_HOURS_IP = 1  # short, since one carrier IP can be shared by many genuine users
+OTP_BLOCK_HOURS_PAIR = 24  # one number from one network; doubles for each repeat, capped at 7 days
+OTP_BLOCK_HOURS_IP = 1  # short and never doubled, since one carrier IP can be shared by many genuine users
 # Only trust forwarding headers from explicitly configured reverse proxies.
 OTP_TRUSTED_PROXY_IPS = env_list("OTP_TRUSTED_PROXY_IPS")
 

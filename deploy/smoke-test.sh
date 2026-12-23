@@ -72,7 +72,7 @@ step "An event travels database -> outbox -> Kafka -> consumer -> metric"
 manage shell -c "
 from django.utils import timezone
 from apps.accounts import abuse
-for _ in range(5): abuse.record_hit('phone', '+919000000077', 'smoke_test', timezone.now())
+for _ in range(5): abuse.record_hit('ip', '203.0.113.9', 'smoke_test', timezone.now())
 "
 for attempt in $(seq 1 30); do
   count="$(docker compose exec -T db psql -U seatlock -d seatlock -Atc "select count from events_dailymetric where name='otp_blocks'")"

@@ -86,6 +86,9 @@ class Vehicle(models.Model):
 
 
 class OTPChallenge(models.Model):
+    # Returned only to the browser that asked. Verifying needs it, so someone who merely knows a phone
+    # number can neither cancel its code nor use up its tries.
+    request_id = models.UUIDField(default=uuid.uuid4, editable=False, db_index=True)
     phone = models.CharField(max_length=13, db_index=True)
     # Empty when the provider generates and checks the code itself (VerifyNow).
     code_hash = models.CharField(max_length=64, blank=True)
@@ -117,15 +120,18 @@ class PushSubscription(models.Model):
 
 
 class OTPAbuseFlag(models.Model):
-    """A phone number or IP address that kept hitting OTP limits. One row per subject.
+    """Someone who kept hitting OTP limits. One row per subject.
 
     Hits within OTP_FLAG_WINDOW_HOURS accumulate; enough of them blocks code requests until
-    blocked_until. Staff review flags in admin and can unblock. IPs block for a shorter time because
-    mobile carriers share one address across many people.
+    blocked_until. Staff review flags in admin and can unblock. Blocks fall on a number *from one
+    network* ("pair") or on an IP, never automatically on a number everywhere: anyone can type
+    someone else's number, so that would let them lock its owner out. IPs block for a shorter time
+    because mobile carriers share one address across many people.
     """
 
     class Kind(models.TextChoices):
-        PHONE = "phone", "Phone number"
+        PAIR = "pair", "Number from one network"
+        PHONE = "phone", "Phone number (all networks)"
         IP = "ip", "IP address"
 
     kind = models.CharField(max_length=5, choices=Kind.choices)
