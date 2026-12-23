@@ -190,6 +190,9 @@ def test_end_to_end_from_service_to_metric(ride, rahul, confirm, clock):
     assert counts["seat_requests"] == 1 and counts["seats_confirmed"] == 1
 
 
+# Real commits: the consumer refreshes DB connections between messages, which a wrapping test
+# transaction would not survive.
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.skipif(not os.environ.get("KAFKA_TEST_BOOTSTRAP"), reason="needs a real Kafka broker (CI)")
 def test_real_broker_round_trip(settings, ride, rahul, confirm, clock):
     """CI only: publish through a real Kafka broker and consume the events back."""

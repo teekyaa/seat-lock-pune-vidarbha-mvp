@@ -6,7 +6,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, connections
 
-from apps.core.management.commands.run_scheduler import SCHEDULER_LOCK_KEY, holds_scheduler_lock
+from apps.core.management.commands.run_scheduler import holds_scheduler_lock
 
 
 @pytest.mark.django_db
@@ -19,23 +19,32 @@ def test_sqlite_always_holds_the_lock():
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="advisory locks need PostgreSQL")
 def test_second_scheduler_cannot_take_the_lock():
-    assert holds_scheduler_lock() is True
-    assert holds_scheduler_lock() is True  # re-entrant for the holder, so checking every tick is safe
-    result = {}
+    held, release = threading.Event(), threading.Event()
+    first = {}
 
-    def other_process():
+    def running_scheduler():
+        """Another container: holds the lock on its own database connection."""
         try:
-            result["holds"] = holds_scheduler_lock()
-            with pytest.raises(CommandError):
-                call_command("run_scheduler", "--once")
-            result["refused"] = True
+            first["holds"] = holds_scheduler_lock()
+            first["still_holds"] = holds_scheduler_lock()  # re-entrant, so checking every tick is safe
+            held.set()
+            release.wait(timeout=30)
         finally:
-            connections.close_all()
+            held.set()
+            connections.close_all()  # ending the session releases the lock
 
-    thread = threading.Thread(target=other_process)  # its own DB connection, like another container
+    thread = threading.Thread(target=running_scheduler)
     thread.start()
-    thread.join()
-    assert result == {"holds": False, "refused": True}
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_unlock_all()")
-    assert SCHEDULER_LOCK_KEY
+    try:
+        assert held.wait(timeout=30) and first == {"holds": True, "still_holds": True}
+        # The command installs signal handlers, so it has to run in the main thread.
+        with pytest.raises(CommandError, match="Another scheduler"):
+            call_command("run_scheduler", "--once")
+    finally:
+        release.set()
+        thread.join()
+    try:
+        assert holds_scheduler_lock() is True  # free again once the first scheduler is gone
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock_all()")
