@@ -86,8 +86,15 @@ class Vehicle(models.Model):
 
 
 class OTPChallenge(models.Model):
+    # Returned only to the browser that asked. Verifying needs it, so someone who merely knows a phone
+    # number can neither cancel its code nor use up its tries.
+    request_id = models.UUIDField(default=uuid.uuid4, editable=False, db_index=True)
     phone = models.CharField(max_length=13, db_index=True)
-    code_hash = models.CharField(max_length=64)
+    # Empty when the provider generates and checks the code itself (VerifyNow).
+    code_hash = models.CharField(max_length=64, blank=True)
+    channel = models.CharField(max_length=10, blank=True)  # "whatsapp" or "sms"
+    backend = models.CharField(max_length=120, blank=True)  # dotted path of the sender that delivered it
+    provider_ref = models.CharField(max_length=120, blank=True)  # provider message or verification id
     expires_at = models.DateTimeField()
     attempts = models.PositiveSmallIntegerField(default=0)
     consumed_at = models.DateTimeField(null=True, blank=True)
@@ -110,3 +117,38 @@ class PushSubscription(models.Model):
     p256dh = models.CharField(max_length=200)
     auth = models.CharField(max_length=100)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class OTPAbuseFlag(models.Model):
+    """Someone who kept hitting OTP limits. One row per subject.
+
+    Hits within OTP_FLAG_WINDOW_HOURS accumulate; enough of them blocks code requests until
+    blocked_until. Staff review flags in admin and can unblock. Blocks fall on a number *from one
+    network* ("pair") or on an IP, never automatically on a number everywhere: anyone can type
+    someone else's number, so that would let them lock its owner out. IPs block for a shorter time
+    because mobile carriers share one address across many people.
+    """
+
+    class Kind(models.TextChoices):
+        PAIR = "pair", "Number from one network"
+        PHONE = "phone", "Phone number (all networks)"
+        IP = "ip", "IP address"
+
+    kind = models.CharField(max_length=5, choices=Kind.choices)
+    value = models.CharField(max_length=64)
+    reason = models.CharField(max_length=40)  # latest limit hit
+    hits = models.PositiveIntegerField(default=0)  # within the current window
+    total_hits = models.PositiveIntegerField(default=0)
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField()
+    blocked_until = models.DateTimeField(null=True, blank=True)
+    times_blocked = models.PositiveIntegerField(default=0)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    note = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["kind", "value"], name="otp_abuse_flag_subject")]
+        indexes = [models.Index(fields=["-last_seen"], name="otp_abuse_flag_recent")]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} {self.value}"

@@ -19,10 +19,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ detail: "Invalid request." }, { status: 400 });
   }
   // Valid JSON is not enough: a bare string or array must not reach the API.
-  const { phone, code } = (parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}) as {
-    phone?: unknown; code?: unknown;
+  const { phone, code, request_id } = (parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}) as {
+    phone?: unknown; code?: unknown; request_id?: unknown;
   };
-  if (typeof phone !== "string" || typeof code !== "string") {
+  if (typeof phone !== "string" || typeof code !== "string" || typeof request_id !== "string") {
     return NextResponse.json({ detail: "Invalid request." }, { status: 400 });
   }
   let res: Response;
@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
     res = await fetch(`${API_URL}/api/v1/auth/otp/verify`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Forwarded-For": trustedClientIp(req) },
-      body: JSON.stringify({ phone, code }),
+      body: JSON.stringify({ phone, code, request_id }),
     });
   } catch {
     return NextResponse.json({ detail: "Could not reach the server. Please try again." }, { status: 502 });
