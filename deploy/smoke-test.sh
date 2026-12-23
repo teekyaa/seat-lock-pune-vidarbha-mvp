@@ -37,7 +37,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$domain" \
   -keyout certs/origin-key.pem -out certs/origin.pem 2> /dev/null
 
 step "Build and start, following deploy/README.md"
-docker compose build --quiet
+docker compose --progress plain build > "$work/build.log" 2>&1 || { tail -n 60 "$work/build.log" >&2; exit 1; }
 docker compose --progress quiet up -d --wait db redis kafka
 docker compose run --rm -T api python manage.py migrate --noinput | tail -n 1
 docker compose run --rm -T api python manage.py seed_reference_data
