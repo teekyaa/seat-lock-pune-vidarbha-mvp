@@ -2,8 +2,8 @@ import signal
 import time
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection
 
+from apps.core.locks import try_process_lock
 from apps.notifications.tasks import run_tick
 
 # Any constant works; it only has to be the same in every scheduler process.
@@ -11,17 +11,7 @@ SCHEDULER_LOCK_KEY = 5_172_026
 
 
 def holds_scheduler_lock():
-    """True if this process holds the scheduler lock (PostgreSQL), or on SQLite where there is one process.
-
-    pg_try_advisory_lock is re-entrant within a session, so calling it every tick is safe. If the
-    database connection dropped and reconnected, the lock was released with it; if another scheduler
-    took it meanwhile, this returns False and this process stops.
-    """
-    if connection.vendor != "postgresql":
-        return True
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_try_advisory_lock(%s)", [SCHEDULER_LOCK_KEY])
-        return bool(cursor.fetchone()[0])
+    return try_process_lock(SCHEDULER_LOCK_KEY)
 
 
 class Command(BaseCommand):

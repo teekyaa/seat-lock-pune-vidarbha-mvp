@@ -17,7 +17,7 @@ The production stack is built (`api/` Django + DRF + Celery, `web/` Next.js). Th
   - Full booking flow with row locking, UPI deep link, cancellation tiers, refill refunds, driver cancel with season strikes, reschedule rule, waitlist offers, reconfirmation, trip confirmation, no-show and dispute, refund received and overdue disputes, report and block, women-only (staff-verified), append-only reliability events with a materialised public record.
   - Notification rows + per-minute tick (`manage.py run_scheduler`, one process guarded by a PostgreSQL advisory lock) delivering in-app, email and Web Push. The Celery task still exists but is not deployed.
   - Domain events (`docs/EVENTS_KAFKA.md`): booking, ride, reliability and OTP-block changes write a transactional outbox row in the same DB transaction (save hooks in `apps/events/signals.py`); `run_outbox_relay` publishes to Kafka (idempotent producer, at-least-once, backoff); `run_event_consumer --consumer metrics` builds `DailyMetric` idempotently via `ProcessedEvent`. Off unless `KAFKA_ENABLED=1`. Events carry no contact details.
-  - Deployment (Option A, `deploy/`): Docker Compose for one Oracle Always Free VM (Caddy behind Cloudflare, web, api, scheduler, relay, consumer, PostgreSQL 16, Redis, single-node KRaft Kafka), nightly encrypted `pg_dump` to R2. Not yet deployed or run under Docker.
+  - Deployment (Option A, `deploy/`): Docker Compose for one Oracle Always Free VM (Caddy behind Cloudflare, web, api, scheduler, relay, consumer, PostgreSQL 16, Redis, single-node KRaft Kafka), nightly encrypted `pg_dump` to R2. Started and checked in CI, not yet deployed.
   - Passenger-only emergency trip links with hashed tokens, explicit revoke/replace, and expiry 24 hours after expected arrival.
   - Member vouching with a five-active-vouches-given limit, withdrawal, and late-cancellation attribution on voucher profiles.
   - Seat-wanted requests with route/date flexibility and deduplicated in-app/email/Web Push match alerts through the notification dispatcher.
@@ -26,7 +26,7 @@ The production stack is built (`api/` Django + DRF + Celery, `web/` Next.js). Th
   - 273 pytest tests in `api/tests`; PostgreSQL-only tests (last-seat race, scheduler lock, TOTP replay) and the real-Kafka round trip run in CI.
 - In progress: nothing.
 - Known issues / not done:
-  - Tests have only run on SQLite so far. Run them against PostgreSQL before relying on the row-locking guarantees.
+  - CI runs the tests on PostgreSQL, Redis and Kafka, and starts the whole Docker stack on arm64 (`deploy/smoke-test.sh`). No load test has been run.
   - WhatsApp and VerifyNow senders are built and tested against mocked APIs only. They need a Meta Business account, an approved template and a VerifyNow account before real use. WhatsApp delivery failures arrive by webhook, which is not built, so a number not on WhatsApp relies on the user tapping "Send by SMS instead".
   - City pair distances, tolls and fuel cost are placeholders (`seed_reference_data`).
   - Photos are a URL field; no object storage. The ID verification provider is not built. Emergency trip links need a public deployment before they can be shared across devices. Vouches are social context only and do not verify identity or safety.

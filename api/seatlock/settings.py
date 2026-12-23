@@ -198,6 +198,7 @@ KAFKA_BOOTSTRAP_SERVERS = env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 KAFKA_CLIENT_ID = env("KAFKA_CLIENT_ID", "seatlock-api")
 EVENTS_OUTBOX_ENABLED = env_bool("EVENTS_OUTBOX_ENABLED", KAFKA_ENABLED)
 EVENTS_OUTBOX_KEEP_DAYS = 7
+EVENTS_PROCESSED_KEEP_DAYS = 30  # must stay above the topics' 7 day retention
 
 # Messaging: OTP senders, tried in order. WhatsApp first, SMS as the fallback.
 WHATSAPP_ACCESS_TOKEN = env("WHATSAPP_ACCESS_TOKEN", "")

@@ -18,15 +18,21 @@ kind="daily"; [ "$(date -u +%u)" = "7" ] && kind="weekly"
 file="/tmp/seatlock-${kind}-${stamp}.sql.gz.gpg"
 trap 'rm -f "$file"' EXIT
 
+# The passphrase goes in on a file descriptor, so it never shows in the process list.
 # Custom-format dumps restore selectively; gzip on top keeps the upload small.
 docker compose exec -T db pg_dump -U seatlock -d seatlock --format=custom --no-owner \
   | gzip -9 \
-  | gpg --batch --yes --symmetric --cipher-algo AES256 --passphrase "$BACKUP_PASSPHRASE" -o "$file"
+  | gpg --batch --yes --pinentry-mode loopback --symmetric --cipher-algo AES256 --passphrase-fd 3 -o "$file" 3<<<"$BACKUP_PASSPHRASE"
 
 [ -s "$file" ] || { echo "backup is empty, refusing to upload" >&2; exit 1; }
 rclone copy "$file" "${RCLONE_REMOTE}/${kind}/" --s3-no-check-bucket
 echo "uploaded $(basename "$file") ($(du -h "$file" | cut -f1))"
 
 # Keep 14 daily and 8 weekly backups.
-rclone delete "${RCLONE_REMOTE}/daily/" --min-age 14d
-rclone delete "${RCLONE_REMOTE}/weekly/" --min-age 56d
+prune() {
+  # A folder does not exist until its first backup lands; that is not a failure.
+  rclone lsf "${RCLONE_REMOTE}/$1/" > /dev/null 2>&1 || return 0
+  rclone delete "${RCLONE_REMOTE}/$1/" --min-age "$2"
+}
+prune daily 14d
+prune weekly 56d

@@ -57,7 +57,8 @@ def test_separate_login_me_and_logout(admin_account):
     assert set(AdminAuditEvent.objects.values_list('action', flat=True)) == {'admin_login_succeeded', 'admin_logout'}
 
 
-def test_admin_code_is_single_use_and_wrong_password_fails(admin_account):
+def test_admin_code_is_single_use_and_wrong_password_fails(admin_account, clock):
+    # Frozen clock: a real one can cross a 30 second code boundary mid-test and accept a new code.
     _, secret = admin_account
     client = APIClient()
     assert login(client, secret, password='wrong-password').status_code == 401

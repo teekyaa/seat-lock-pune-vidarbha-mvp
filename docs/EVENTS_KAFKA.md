@@ -44,8 +44,8 @@ relay process (separate, loops every second)
 ```
 
 - **At-least-once:** if the relay crashes after Kafka acks but before marking the rows, it publishes them again. Duplicates are possible; loss is not.
-- **`SKIP LOCKED`:** a second relay copy can run without double-sending in-flight rows. It's the same trick the notification dispatcher already uses.
-- **Backoff:** a failed batch increments `attempts` and pushes `next_attempt_at` out (2^n seconds, capped at 5 minutes). Kafka being down only delays events; bookings are unaffected.
+- **One active relay:** a PostgreSQL advisory lock lets one relay publish while extra copies stand by. Two relays with `SKIP LOCKED` would avoid double-sending, but one could overtake the other and break the order within a ride.
+- **Backoff:** a failed batch increments `attempts` and pushes `next_attempt_at` out (2^n seconds, capped at 5 minutes). Newer events with the same key wait behind the failed one, so a ride's history never reaches Kafka out of order. Kafka being down only delays events; bookings are unaffected.
 
 ## 4. Consumers must be idempotent (effectively-once)
 
@@ -93,7 +93,7 @@ Events carry ids, codes, statuses and integer rupees only. **No phone numbers, U
 
 - **Cost:** one more stateful service to run, upgrade and monitor, and about 1 GB of RAM on a 12 GB box. At a few hundred users a PostgreSQL `LISTEN/NOTIFY` or Redis Streams would also work. Kafka is chosen for replayable, multi-consumer history and to learn the industry-standard tool, and this record says so.
 - **Latency:** events arrive within about 1 to 2 seconds (relay poll), which is fine for metrics and bots. Anything that needs read-your-writes stays on PostgreSQL.
-- **Outbox growth:** published rows are pruned after 7 days by the scheduler tick.
+- **Table growth:** the scheduler tick prunes published outbox rows after 7 days and de-duplication rows after 30. The second must outlive Kafka's 7 day retention, or a replay would count twice.
 
 ## 9. How to explain it in an interview (60 seconds)
 

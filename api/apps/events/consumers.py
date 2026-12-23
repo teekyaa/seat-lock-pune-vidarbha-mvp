@@ -4,6 +4,7 @@ after that transaction commits (see the run_event_consumer command).
 """
 import json
 import logging
+import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -45,8 +46,10 @@ def parse(raw):
     try:
         event = json.loads(raw)
         event_id, event_type, occurred = event["event_id"], event["type"], event["occurred_at"]
-        datetime.fromisoformat(occurred)
-    except (ValueError, KeyError, TypeError) as exc:
+        if datetime.fromisoformat(occurred).tzinfo is None:
+            raise ValueError("occurred_at needs a timezone")
+        uuid.UUID(event_id)
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise PoisonMessage(str(exc)[:200]) from None
     if not isinstance(event_id, str) or not isinstance(event_type, str):
         raise PoisonMessage("event_id and type must be strings")

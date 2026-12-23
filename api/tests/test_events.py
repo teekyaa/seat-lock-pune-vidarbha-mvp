@@ -132,6 +132,27 @@ def test_relay_backs_off_failed_events_and_retries_later(ride, clock):
     assert relay.publish_batch(FakeProducer(), clock()) == (1, 0)
 
 
+def test_newer_events_wait_behind_a_failed_one_for_the_same_ride(db, clock):
+    first = emit(TOPIC_RIDES, "R1", "ride.first", "ride", "R1", {})
+    relay.publish_batch(FakeProducer(fail={str(first.event_id)}), clock())
+    emit(TOPIC_RIDES, "R1", "ride.second", "ride", "R1", {})
+    emit(TOPIC_RIDES, "R2", "ride.other", "ride", "R2", {})
+    healthy = FakeProducer()
+    relay.publish_batch(healthy, clock())
+    assert [p["type"] for _, _, p in healthy.sent] == ["ride.other"]  # other rides are not held up
+    clock.advance(seconds=3)
+    relay.publish_batch(healthy, clock())
+    assert [p["type"] for _, _, p in healthy.sent] == ["ride.other", "ride.first", "ride.second"]
+
+
+def test_old_deduplication_rows_are_pruned_after_retention(db, clock):
+    for age in (8, 31):
+        row = ProcessedEvent.objects.create(consumer="metrics", event_id=uuid.uuid4())
+        ProcessedEvent.objects.filter(pk=row.pk).update(processed_at=clock() - timedelta(days=age))
+    assert relay.prune_processed(clock(), keep_days=30) == 1
+    assert ProcessedEvent.objects.count() == 1  # still inside Kafka's replay window
+
+
 def test_whole_batch_failure_keeps_every_row(ride, clock):
     for n in range(3):
         emit(TOPIC_RIDES, f"R{n}", "ride.test", "ride", f"R{n}", {})
@@ -173,7 +194,10 @@ def test_metrics_consumer_counts_reliability_kinds_and_skips_unknown_types():
     assert list(DailyMetric.objects.values_list("name", flat=True)) == ["reliability_passenger_late_cancel"]
 
 
-@pytest.mark.parametrize("raw", [b"not json", b"{}", json.dumps({"event_id": 1, "type": "x", "occurred_at": "now"}).encode()])
+@pytest.mark.parametrize("raw", [b"not json", b"{}", b"[]",
+    json.dumps({"event_id": "abc", "type": "x", "occurred_at": "2026-09-01T20:00:00+00:00"}).encode(),
+    json.dumps({"event_id": str(uuid.uuid4()), "type": "x", "occurred_at": "2026-09-01T20:00:00"}).encode(),
+    json.dumps({"event_id": 1, "type": "x", "occurred_at": "now"}).encode()])
 def test_bad_messages_are_poison_not_crashes(raw):
     with pytest.raises(consumers.PoisonMessage):
         consumers.parse(raw)

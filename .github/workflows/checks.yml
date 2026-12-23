@@ -63,3 +63,11 @@ jobs:
           npm run start > /tmp/seatlock-next.log 2>&1 &
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:3000/login > /dev/null && break; sleep 2; done
           npx playwright test
+  deploy:
+    # Same CPU architecture as the Oracle Ampere VM.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+      - run: bash deploy/smoke-test.sh

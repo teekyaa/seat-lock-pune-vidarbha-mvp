@@ -5,11 +5,15 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import close_old_connections
 
+from apps.core.locks import try_process_lock
 from apps.events.relay import KafkaProducerAdapter, publish_batch
 
 
+RELAY_LOCK_KEY = 5_172_027  # one active relay keeps each ride's events in order
+
+
 class Command(BaseCommand):
-    help = "Publish outbox events to Kafka in a loop (one relay process per deployment is enough)."
+    help = "Publish outbox events to Kafka in a loop (one active relay; extra copies stand by)."
 
     def add_arguments(self, parser):
         parser.add_argument("--once", action="store_true", help="Publish one batch and exit.")
@@ -25,7 +29,14 @@ class Command(BaseCommand):
         while not stopping:
             close_old_connections()
             try:
+                if not try_process_lock(RELAY_LOCK_KEY):
+                    if once:
+                        raise CommandError("Another relay is active.")
+                    time.sleep(idle_sleep)
+                    continue
                 published, failed = publish_batch(producer)
+            except CommandError:
+                raise
             except Exception as exc:  # keep the relay alive through DB or broker blips
                 self.stderr.write(f"Relay batch failed: {type(exc).__name__}")
                 published, failed = 0, 1
