@@ -42,7 +42,10 @@ docker compose --progress quiet up -d --wait db redis kafka
 docker compose run --rm -T api python manage.py migrate --noinput | tail -n 1
 docker compose run --rm -T api python manage.py seed_reference_data
 docker compose run --rm -T api python manage.py create_event_topics
-docker compose --progress quiet up -d --wait --wait-timeout 180
+docker compose --progress quiet up -d
+# --wait refuses containers without a health check (scheduler, relay, consumer), so wait on these two;
+# the last step checks that every container stayed up.
+docker compose --progress quiet up -d --wait --wait-timeout 180 web api
 
 web() { curl -sk --max-time 20 --resolve "$domain:443:127.0.0.1" "$@"; }
 
